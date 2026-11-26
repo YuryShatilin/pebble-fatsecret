@@ -3,7 +3,9 @@ const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('node:crypto');
 const oauth = require('../src/pkjs/oauth.js');
-const { diaryDay, parseMenu, parseServingWeights, ERROR_BAD_DATA, ERROR_API, MAX_TEXT_LENGTH } = require('../src/pkjs/menu.js');
+const {
+  diaryDay, parseMenu, parseServingWeights, searchTargets, parseSearchWeight, ERROR_BAD_DATA, ERROR_API, MAX_TEXT_LENGTH,
+} = require('../src/pkjs/menu.js');
 
 test('sha1 and hmacSha1 match node crypto, including multi-block and non-ASCII input', () => {
   const samples = ['', 'abc', 'a'.repeat(55), 'a'.repeat(56), 'a'.repeat(64), 'a'.repeat(1000), 'обед и перекус'];
@@ -224,6 +226,60 @@ test('parseMenu leaves a unit it does not know unchanged', () => {
     realEntry('Lunch', '2', 'oz', 'Сыр', '2.000', '1', '1'),
   ] } });
   assert.strictEqual(parseMenu(text, {}).lunch, '2 oz Сыр');
+});
+
+// The user's own foods from the diary of 2026-11-26: their URL has no serving, foods.search has it.
+function ownFood(meal, quantity, name, units, calories, servingId, foodId) {
+  return Object.assign(realEntry(meal, quantity, 'serving', name, units, servingId, foodId), { calories });
+}
+const OWN_DIARY = JSON.stringify({ food_entries: { food_entry: [
+  ownFood('Other', '1/4', 'Evolution Food Изолят Соевого Белка', '0.250', '93', '113550525', '144263557'),
+  ownFood('Lunch', '0.2', 'Tamaki Кунжутный Соусец', '0.200', '92', '112116116', '142461244'),
+  ownFood('Other', '1', 'Протеиновый Кекс', '1.000', '208', '112488734', '142931052'),
+  ownFood('Lunch', '0.7', 'Макфа Макароны', '0.700', '245', '45811318', '54445962'),
+] } });
+const OWN_RECENT = JSON.stringify({ foods: { food: [
+  { food_id: '144263557', food_name: 'Изолят Соевого Белка', serving_id: '113550525', food_url: 'https://foods.fatsecret.com/calories-nutrition/147568033_148018129_2611251531_x' },
+] } });
+function searchResponse(...foods) {
+  return JSON.stringify({ foods: { food: foods.map(([food_id, food_description]) => ({ food_id, food_description })) } });
+}
+
+test('searchTargets lists the servings without a weight, searching by the recently eaten food name', () => {
+  assert.deepStrictEqual(searchTargets(OWN_DIARY, { 45811318: { amount: 100, unit: 'g' } }, OWN_RECENT), [
+    { servingId: '113550525', foodId: '144263557', query: 'Изолят Соевого Белка', calories: 93, units: 0.25 },
+    { servingId: '112116116', foodId: '142461244', query: 'Tamaki Кунжутный Соусец', calories: 92, units: 0.2 },
+    { servingId: '112488734', foodId: '142931052', query: 'Протеиновый Кекс', calories: 208, units: 1 },
+  ]);
+  assert.deepStrictEqual(searchTargets('not json', {}, null), []);
+});
+
+test('parseSearchWeight takes the serving of the same food when its calories match the diary', () => {
+  const [isolate, sauce, cake] = searchTargets(OWN_DIARY, {}, OWN_RECENT);
+  assert.deepStrictEqual(parseSearchWeight(searchResponse(
+    ['1', 'Per 100g - Calories: 999kcal | Fat: 0g'],
+    ['144263557', 'Per 100g - Calories: 372kcal | Fat: 0.99g | Carbs: 0.00g | Protein: 91.00g'],
+  ), isolate), { amount: 100, unit: 'g' });
+  assert.deepStrictEqual(parseSearchWeight(searchResponse(['142461244', 'Per 100г - Calories: 460kcal | Fat: 45.00g']), sauce),
+    { amount: 100, unit: 'g' });
+  // "1 порция" has no weight.
+  assert.strictEqual(parseSearchWeight(searchResponse(['142931052', 'Per 1 порция - Calories: 208kcal | Fat: 5.60g']), cake), null);
+  // Another default serving: its calories do not match the diary.
+  assert.strictEqual(parseSearchWeight(searchResponse(['144263557', 'Per 30g - Calories: 112kcal | Fat: 0.3g']), isolate), null);
+  // Another food, an error, or not JSON.
+  assert.strictEqual(parseSearchWeight(searchResponse(['1', 'Per 100g - Calories: 372kcal']), isolate), null);
+  assert.strictEqual(parseSearchWeight(JSON.stringify({ error: { code: 12 } }), isolate), null);
+  assert.strictEqual(parseSearchWeight('<html>', isolate), null);
+});
+
+test('parseMenu shows the searched weights of the user\'s own foods in grams', () => {
+  const weights = { 45811318: { amount: 100, unit: 'g' }, 113550525: { amount: 100, unit: 'g' }, 112116116: { amount: 100, unit: 'g' } };
+  assert.deepStrictEqual(parseMenu(OWN_DIARY, weights), {
+    lunch: '20 g Tamaki Кунжутный Соусец\n70 g Макфа Макароны',
+    snack: '25 g Evolution Food Изолят Соевого Белка\nПротеиновый Кекс',
+    dinner: '',
+    breakfast: '',
+  });
 });
 
 test('parseMenu rejects a meal it does not know instead of dropping it', () => {

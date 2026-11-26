@@ -103,6 +103,25 @@ function callAll(requests, onDone) {
   });
 }
 
+// Servings still without a weight are looked up with foods.search; a failed lookup only leaves that
+// serving as "порц.".
+function addSearchedWeights(diaryText, recent, perServing, onDone) {
+  var targets = menu.searchTargets(diaryText, perServing, recent.failed ? null : recent.text);
+  callAll(targets.map(function (target) {
+    return { method: 'foods.search', search_expression: target.query, max_results: '50' };
+  }), function (results) {
+    results.forEach(function (result, index) {
+      var weight = result.failed ? null : menu.parseSearchWeight(result.text, targets[index]);
+      if (weight === null) {
+        console.log('Serving weight not found for ' + targets[index].query);
+        return;
+      }
+      perServing[targets[index].servingId] = weight;
+    });
+    onDone(perServing);
+  });
+}
+
 // The diary, and recently eaten foods for the serving weights.
 function fetchMenu() {
   callAll([
@@ -114,7 +133,9 @@ function fetchMenu() {
       sendError(ERROR_NETWORK, diary.reason);
       return;
     }
-    deliver(diary.text, servingWeights(results[1]));
+    addSearchedWeights(diary.text, results[1], servingWeights(results[1]), function (perServing) {
+      deliver(diary.text, perServing);
+    });
   });
 }
 

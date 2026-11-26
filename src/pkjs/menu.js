@@ -91,6 +91,76 @@ function parseServingWeights(responseText) {
   return weights;
 }
 
+// Diary servings whose weight is still unknown, such as the user's own foods: their URL holds no
+// serving. Each target names the food to look up with foods.search and the entry's calories, which
+// confirm that the serving found is the one in the diary. recentText may be null.
+function searchTargets(diaryText, servingWeights, recentText) {
+  var data;
+  try {
+    data = JSON.parse(diaryText);
+    entriesOf(data);
+  } catch (e) {
+    // parseMenu reports a broken diary.
+    return [];
+  }
+  var names = {};
+  try {
+    [].concat(JSON.parse(recentText).foods.food || []).forEach(function (food) {
+      names[food.food_id] = food.food_name;
+    });
+  } catch (e) {
+    // Without recently eaten foods the diary entry name is searched instead.
+  }
+  var targets = [];
+  var seen = {};
+  entriesOf(data).forEach(function (entry) {
+    var parts = splitDescription(entry);
+    if (parts === null || !SERVING_UNIT.test(parts.unit) || servingWeights[entry.serving_id] !== undefined ||
+        seen[entry.serving_id] || !isFinite(Number(entry.calories)) || !(Number(entry.number_of_units) > 0)) {
+      return;
+    }
+    seen[entry.serving_id] = true;
+    targets.push({
+      servingId: entry.serving_id,
+      foodId: entry.food_id,
+      query: names[entry.food_id] || entry.food_entry_name,
+      calories: Number(entry.calories),
+      units: Number(entry.number_of_units)
+    });
+  });
+  return targets;
+}
+
+// The serving weight of target from a foods.search response, or null. Search results describe the
+// default serving, such as "Per 100g - Calories: 372kcal | ...". It is taken only when its calories
+// times the diary units give the diary calories, so a different default serving is never used.
+function parseSearchWeight(responseText, target) {
+  var data;
+  try {
+    data = JSON.parse(responseText);
+  } catch (e) {
+    return null;
+  }
+  if (data === null || typeof data !== 'object' || !data.foods) {
+    return null;
+  }
+  var food = [].concat(data.foods.food || []).filter(function (item) {
+    return item.food_id === target.foodId;
+  })[0];
+  if (food === undefined || typeof food.food_description !== 'string') {
+    return null;
+  }
+  var match = /^Per (\d+(?:[.,]\d+)?)\s*(г|g|мл|ml) - Calories: (\d+(?:\.\d+)?)kcal/i.exec(food.food_description);
+  if (match === null) {
+    return null;
+  }
+  var expected = Number(match[3]) * target.units;
+  if (Math.abs(expected - target.calories) > Math.max(1, target.calories * 0.02)) {
+    return null;
+  }
+  return { amount: Number(match[1].replace(',', '.')), unit: WEIGHT_UNITS[match[2].toLowerCase()] };
+}
+
 // "1 Киви", "1 serving Протеиновый Кекс" and "1 яблоко Яблоко Желтое" say nothing beyond the
 // name, so they show as just the name. Measures such as "1 tbsp" or "1 oz" keep their count, and a
 // serving whose weight is known is shown in grams instead.
@@ -189,6 +259,8 @@ module.exports = {
   diaryDay: diaryDay,
   parseMenu: parseMenu,
   parseServingWeights: parseServingWeights,
+  searchTargets: searchTargets,
+  parseSearchWeight: parseSearchWeight,
   MenuError: MenuError,
   ERROR_BAD_DATA: ERROR_BAD_DATA,
   ERROR_API: ERROR_API,
